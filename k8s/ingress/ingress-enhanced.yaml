@@ -1,0 +1,289 @@
+# Enhanced Ingress with Istio and Calico Security Layers
+# This file includes multi-layer security with Istio service mesh and Calico network policies
+
+---
+# Istio Gateway for encrypted service communication
+apiVersion: networking.istio.io/v1beta1
+kind: Gateway
+metadata:
+  name: app-gateway
+  namespace: aks-app
+spec:
+  selector:
+    istio: ingressgateway  # Use Istio ingress gateway
+  servers:
+  - port:
+      number: 443
+      name: https
+      protocol: HTTPS
+    tls:
+      mode: SIMPLE
+      credentialName: app-tls  # Reference to TLS certificate
+    hosts:
+    - "api.yourdomain.com"
+    - "frontend.yourdomain.com"
+  - port:
+      number: 80
+      name: http
+      protocol: HTTP
+    hosts:
+    - "api.yourdomain.com"
+    - "frontend.yourdomain.com"
+
+---
+# Istio VirtualService for traffic routing
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: app-virtualservice
+  namespace: aks-app
+spec:
+  hosts:
+  - "api.yourdomain.com"
+  - "frontend.yourdomain.com"
+  gateways:
+  - app-gateway
+  http:
+  - match:
+    - uri:
+        prefix: "/api"
+    route:
+    - destination:
+        host: api-service
+        port:
+          number: 80
+  - match:
+    - uri:
+        prefix: "/"
+    route:
+    - destination:
+        host: frontend-service
+        port:
+          number: 3000
+
+---
+# Istio PeerAuthentication for mTLS encryption
+apiVersion: security.istio.io/v1beta1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: aks-app
+spec:
+  mtls:
+    mode: STRICT  # Enforce mTLS for all services
+
+---
+# Istio AuthorizationPolicy for service-level security
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: api-policy
+  namespace: aks-app
+spec:
+  selector:
+    matchLabels:
+      app: api
+  action: ALLOW
+  rules:
+  - from:
+    - source:
+        principals: ["cluster.local/ns/aks-app/sa/frontend-service-account"]
+    to:
+    - operation:
+        methods: ["GET", "POST", "PUT", "DELETE"]
+
+---
+# Calico Global Network Policy - Default Deny All
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: default-deny-all
+spec:
+  selector: all()
+  types:
+  - Ingress
+  - Egress
+  ingress:
+  - action: Deny
+    source:
+      selector: all()
+  egress:
+  - action: Allow
+    protocol: TCP
+    destination:
+      nets:
+      - 0.0.0.0/0
+      ports:
+      - 53  # DNS
+      - 443 # HTTPS for external calls
+  - action: Allow
+    protocol: UDP
+    destination:
+      nets:
+      - 0.0.0.0/0
+      ports:
+      - 53  # DNS
+
+---
+# Calico Network Policy - Frontend to API communication
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: frontend-to-api
+  namespace: aks-app
+spec:
+  selector: app == 'frontend'
+  types:
+  - Egress
+  egress:
+  - action: Allow
+    protocol: TCP
+    destination:
+      selector: app == 'api'
+      ports:
+      - 80
+
+---
+# Calico Network Policy - API to Auth communication
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: api-to-auth
+  namespace: aks-app
+spec:
+  selector: app == 'api'
+  types:
+  - Egress
+  egress:
+  - action: Allow
+    protocol: TCP
+    destination:
+      selector: app == 'auth'
+      ports:
+      - 80
+
+---
+# Calico Network Policy - Frontend to Auth communication
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: frontend-to-auth
+  namespace: aks-app
+spec:
+  selector: app == 'frontend'
+  types:
+  - Egress
+  egress:
+  - action: Allow
+    protocol: TCP
+    destination:
+      selector: app == 'auth'
+      ports:
+      - 80
+
+---
+# Calico Network Policy - Allow ingress traffic to services
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-traffic
+  namespace: aks-app
+spec:
+  selector: app in { 'api', 'frontend', 'auth' }
+  types:
+  - Ingress
+  ingress:
+  - action: Allow
+    protocol: TCP
+    source:
+      selector: projectcalico.org/namespace == 'istio-system'
+    destination:
+      ports:
+      - 80
+      - 443
+
+---
+# Calico Network Policy - Allow kube-system traffic (DNS, etc.)
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: allow-kube-system
+  namespace: aks-app
+spec:
+  selector: all()
+  types:
+  - Egress
+  egress:
+  - action: Allow
+    destination:
+      selector: projectcalico.org/namespace == 'kube-system'
+
+---
+# Istio DestinationRule for traffic policies
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: api-destinationrule
+  namespace: aks-app
+spec:
+  host: api-service
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL  # mTLS between services
+
+---
+# Istio ServiceEntry for external services (if needed)
+apiVersion: networking.istio.io/v1beta1
+kind: ServiceEntry
+metadata:
+  name: external-database
+  namespace: aks-app
+spec:
+  hosts:
+  - "database.external.com"
+  ports:
+  - number: 5432
+    name: tcp
+    protocol: TCP
+  resolution: DNS
+  endpoints:
+  - address: "database.external.com"
+
+---
+# Traditional Kubernetes Ingress (fallback/compatibility)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app-ingress-fallback
+  namespace: aks-app
+  annotations:
+    kubernetes.io/ingress.class: azure/application-gateway
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+spec:
+  tls:
+  - hosts:
+    - api.yourdomain.com
+    - frontend.yourdomain.com
+    secretName: app-tls
+  rules:
+  - host: api.yourdomain.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: api-service
+            port:
+              number: 80
+  - host: frontend.yourdomain.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: frontend-service
+            port:
+              number: 3000

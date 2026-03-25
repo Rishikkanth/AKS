@@ -1,0 +1,164 @@
+# Azure DevOps Pipeline for AKS Application
+
+trigger:
+  branches:
+    include:
+    - main
+    - develop
+
+pr:
+  branches:
+    include:
+    - main
+    - develop
+
+variables:
+  - name: acrName
+    value: 'youracrname'
+  - name: aksResourceGroup
+    value: 'aks-rg-dev'
+  - name: aksClusterName
+    value: 'aks-cluster-dev'
+  - name: dockerRegistryServiceConnection
+    value: 'your-acr-service-connection'
+  - name: kubernetesServiceConnection
+    value: 'your-aks-service-connection'
+
+stages:
+- stage: Build
+  displayName: 'Build and Push Docker Images'
+  jobs:
+  - job: Build
+    displayName: 'Build Docker Images'
+    pool:
+      vmImage: 'ubuntu-latest'
+    steps:
+    - task: Docker@2
+      displayName: 'Build API Image'
+      inputs:
+        command: 'buildAndPush'
+        repository: 'aks-api'
+        dockerfile: 'app/api/Dockerfile'
+        containerRegistry: $(dockerRegistryServiceConnection)
+        tags: |
+          $(Build.BuildId)
+          latest
+
+    - task: Docker@2
+      displayName: 'Build Frontend Image'
+      inputs:
+        command: 'buildAndPush'
+        repository: 'aks-frontend'
+        dockerfile: 'app/frontend/Dockerfile'
+        containerRegistry: $(dockerRegistryServiceConnection)
+        tags: |
+          $(Build.BuildId)
+          latest
+
+    - task: Docker@2
+      displayName: 'Build Auth Image'
+      inputs:
+        command: 'buildAndPush'
+        repository: 'aks-auth'
+        dockerfile: 'app/auth/Dockerfile'
+        containerRegistry: $(dockerRegistryServiceConnection)
+        tags: |
+          $(Build.BuildId)
+          latest
+
+- stage: DeployDev
+  displayName: 'Deploy to Development'
+  dependsOn: Build
+  condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/develop'))
+  jobs:
+  - deployment: Deploy
+    displayName: 'Deploy to AKS Dev'
+    pool:
+      vmImage: 'ubuntu-latest'
+    environment: 'development'
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - task: KubernetesManifest@0
+            displayName: 'Create namespace'
+            inputs:
+              action: 'create'
+              namespace: 'aks-app'
+              manifests: 'k8s/base/namespace.yaml'
+
+          - task: KubernetesManifest@0
+            displayName: 'Deploy configurations'
+            inputs:
+              action: 'deploy'
+              namespace: 'aks-app'
+              manifests: |
+                k8s/config/configmap.yaml
+                k8s/security/network-policy.yaml
+                k8s/security/secrets.yaml
+
+          - task: KubernetesManifest@0
+            displayName: 'Deploy API'
+            inputs:
+              action: 'deploy'
+              namespace: 'aks-app'
+              manifests: |
+                k8s/api/deployment.yaml
+                k8s/api/service.yaml
+              imagePullSecrets: |
+                $(acrName)auth
+              containers: |
+                $(acrName).azurecr.io/aks-api:$(Build.BuildId)
+
+          - task: KubernetesManifest@0
+            displayName: 'Deploy Frontend'
+            inputs:
+              action: 'deploy'
+              namespace: 'aks-app'
+              manifests: |
+                k8s/frontend/deployment.yaml
+                k8s/frontend/service.yaml
+              imagePullSecrets: |
+                $(acrName)auth
+              containers: |
+                $(acrName).azurecr.io/aks-frontend:$(Build.BuildId)
+
+          - task: KubernetesManifest@0
+            displayName: 'Deploy Auth'
+            inputs:
+              action: 'deploy'
+              namespace: 'aks-app'
+              manifests: |
+                k8s/auth/deployment.yaml
+                k8s/auth/service.yaml
+              imagePullSecrets: |
+                $(acrName)auth
+              containers: |
+                $(acrName).azurecr.io/aks-auth:$(Build.BuildId)
+
+          - task: KubernetesManifest@0
+            displayName: 'Deploy Ingress and Scaling'
+            inputs:
+              action: 'deploy'
+              namespace: 'aks-app'
+              manifests: |
+                k8s/ingress/ingress.yaml
+                k8s/scaling/hpa.yaml
+                k8s/scaling/pdb.yaml
+
+- stage: DeployProd
+  displayName: 'Deploy to Production'
+  dependsOn: Build
+  condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+  jobs:
+  - deployment: Deploy
+    displayName: 'Deploy to AKS Prod'
+    pool:
+      vmImage: 'ubuntu-latest'
+    environment: 'production'
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - script: echo "Production deployment steps would go here"
+            displayName: 'Production Deployment Placeholder'

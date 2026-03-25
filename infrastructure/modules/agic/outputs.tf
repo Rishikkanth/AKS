@@ -1,0 +1,1 @@
+# No outputs for AGIC module as it's primarily for configuration
